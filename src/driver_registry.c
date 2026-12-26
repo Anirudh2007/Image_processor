@@ -1,99 +1,89 @@
-/*
- * driver_registry.c — Implementation of the DriverRegistry.
- */
-
 #include "driver_registry.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
-#include <ctype.h>   /* tolower() */
 
+extern const ImageDriver bmp_driver;
+extern const ImageDriver png_driver;
+extern const ImageDriver jpeg_driver;
 
+/* To add a format: write its driver in src/drivers/ and add it here. */
+static const ImageDriver *const drivers[] = {
+    &bmp_driver,
+#ifdef HAVE_LIBPNG
+    &png_driver,
+#endif
+#ifdef HAVE_LIBJPEG
+    &jpeg_driver,
+#endif
+};
+#define DRIVER_COUNT (sizeof drivers / sizeof drivers[0])
 
-void registry_init(DriverRegistry *reg)
+/* Formats people often try. Knowing their names makes the error useful. */
+static const char *name_of_unsupported(const uint8_t *b, size_t n)
 {
-    memset(reg, 0, sizeof(*reg));
-}
-
-
-
-int registry_register(DriverRegistry *reg, const ImageDriver *driver)
-{
-    if (!reg || !driver) {
-        fprintf(stderr, "registry_register: NULL argument.\n");
-        return -1;
+    if (n >= 4 && memcmp(b, "GIF8", 4) == 0) return "GIF";
+    if (n >= 12 && memcmp(b, "RIFF", 4) == 0 && memcmp(b + 8, "WEBP", 4) == 0)
+        return "WebP";
+    if (n >= 12 && memcmp(b + 4, "ftyp", 4) == 0) {
+        if (memcmp(b + 8, "avif", 4) == 0) return "AVIF";
+        if (memcmp(b + 8, "hei", 3) == 0 || memcmp(b + 8, "mif1", 4) == 0)
+            return "HEIC";
     }
-    if (reg->count >= MAX_DRIVERS) {
-        fprintf(stderr,
-                "registry_register: registry is full (%d/%d). "
-                "Increase MAX_DRIVERS in driver_registry.h.\n",
-                (int)reg->count, MAX_DRIVERS);
-        return -1;
+    if (n >= 4 && (memcmp(b, "II*\0", 4) == 0 || memcmp(b, "MM\0*", 4) == 0))
+        return "TIFF";
+    return NULL;
+}
+
+const ImageDriver *driver_for_reading(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        set_error("Cannot open '%s'.", path);
+        return NULL;
     }
-    reg->drivers[reg->count++] = driver;
-    return 0;
+    uint8_t start[16];
+    size_t  n = fread(start, 1, sizeof start, f);
+    fclose(f);
+
+    for (size_t i = 0; i < DRIVER_COUNT; i++) {
+        const ImageDriver *d = drivers[i];
+        if (n >= d->magic_len && memcmp(start, d->magic, d->magic_len) == 0)
+            return d;
+    }
+
+    const char *name = name_of_unsupported(start, n);
+    if (n == 0)
+        set_error("The file is empty.");
+    else if (name)
+        set_error("This is a %s file. Only JPEG, PNG and BMP files work here.",
+                  name);
+    else
+        set_error("This is not a picture this tool knows. Only JPEG, PNG and "
+                  "BMP files work here.");
+    return NULL;
 }
 
-
-static const char *last_dot(const char *path)
+static int same_ignoring_case(const char *a, const char *b)
 {
-    return strrchr(path, '.');
-}
-
-static int icase_eq(const char *a, const char *b)
-{
-    while (*a && *b) {
-        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
-            return 0;
+    while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
         a++;
         b++;
     }
-    return (*a == '\0' && *b == '\0');
+    return *a == *b;
 }
 
-
-
-const ImageDriver *registry_find_by_extension(const DriverRegistry *reg,
-                                               const char *ext)
+const ImageDriver *driver_for_writing(const char *path)
 {
-    if (!reg || !ext) return NULL;
-    for (size_t i = 0; i < reg->count; i++) {
-        const ImageDriver *d = reg->drivers[i];
-        if (d->extension && icase_eq(d->extension, ext))
-            return d;
-    }
+    const char *dot = strrchr(path, '.');
+
+    for (size_t i = 0; dot && i < DRIVER_COUNT; i++)
+        for (int k = 0; k < 2; k++) {
+            const char *ext = drivers[i]->extensions[k];
+            if (ext && same_ignoring_case(dot, ext))
+                return drivers[i];
+        }
+    set_error("The output name must end in .png, .jpg or .bmp: '%s'.", path);
     return NULL;
-}
-
-
-
-const ImageDriver *registry_find_by_magic(const DriverRegistry *reg,
-                                           const char *path)
-{
-    if (!reg || !path) return NULL;
-
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-
-    uint8_t buf[16];
-    size_t  n = fread(buf, 1, sizeof(buf), f);
-    fclose(f);
-
-    for (size_t i = 0; i < reg->count; i++) {
-        const ImageDriver *d = reg->drivers[i];
-        if (!d->magic || d->magic_len == 0) continue;
-        if (d->magic_len > n)               continue;
-        if (memcmp(buf, d->magic, d->magic_len) == 0)
-            return d;
-    }
-    return NULL;
-}
-
-
-
-const ImageDriver *registry_detect(const DriverRegistry *reg, const char *path)
-{
-    const ImageDriver *d = registry_find_by_magic(reg, path);
-    if (d) return d;
-    return registry_find_by_extension(reg, last_dot(path));
 }

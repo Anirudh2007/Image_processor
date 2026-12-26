@@ -1,175 +1,156 @@
-/*
- * main.c — CLI entry point for the image processing tool.
- *
- * Subcommands:
- *   info   <input>                  Print image metadata.
- *   invert <input> <output>         Apply colour-negative filter and save.
- */
+/* The command line tool. */
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
-#include "image.h"
 #include "driver_registry.h"
 #include "filters.h"
 
-extern const ImageDriver bmp_driver;
-extern const ImageDriver png_driver;
-extern const ImageDriver jpeg_driver;
-
-static void build_registry(DriverRegistry *reg)
+static int fail(void)
 {
-    registry_init(reg);
-    registry_register(reg, &bmp_driver);
-    registry_register(reg, &png_driver);
-    registry_register(reg, &jpeg_driver);
+    fprintf(stderr, "Error: %s\n", last_error());
+    return EXIT_FAILURE;
 }
 
-
-static void print_generic_info(const char *path, const Image *img,
-                                const ImageDriver *drv)
+static int print_info(const char *path)
 {
-    printf("\n");
-    printf("  +----------------------------------------------+\n");
-    printf("  |           Image Information                  |\n");
-    printf("  +----------------------------------------------+\n");
-    printf("  | %-22s | %-19s |\n", "Property", "Value");
-    printf("  +------------------------+--------------------+\n");
-    printf("  | %-22s | %-19s |\n", "Format",      drv->name);
-    printf("  | %-22s | %-19s |\n", "File",        path);
-    printf("  | %-22s | %-19d |\n", "Width (px)",  img->width);
-    printf("  | %-22s | %-19d |\n", "Height (px)", img->height);
-    printf("  | %-22s | %-19d |\n", "Channels",    img->channels);
-    printf("  +------------------------+--------------------+\n\n");
-}
-
-
-static int cmd_info(const DriverRegistry *reg, const char *path)
-{
-    const ImageDriver *drv = registry_detect(reg, path);
-    if (!drv) {
-        fprintf(stderr,
-                "Error: could not detect format of '%s'.\n"
-                "  Make sure the file exists and is a supported format.\n",
-                path);
-        return EXIT_FAILURE;
-    }
-
-    if (drv->get_info) {
-        drv->get_info(path);
-        return EXIT_SUCCESS;
-    }
-
+    const ImageDriver *driver = driver_for_reading(path);
     Image img = {0};
-    if (drv->load(path, &img) != 0)
-        return EXIT_FAILURE;
+    if (!driver || driver->load(path, &img) != 0) return fail();
 
-    print_generic_info(path, &img, drv);
-    drv->free_data(&img);
+    printf("File:          %s\n", path);
+    printf("Format:        %s\n", driver->name);
+    printf("Size:          %d by %d pixels\n", img.width, img.height);
+    printf("Transparency:  %s\n", img.channels == 4 ? "yes" : "no");
+    if (driver->print_details) driver->print_details(path);
+    image_free(&img);
     return EXIT_SUCCESS;
 }
 
-
-static int cmd_invert(const DriverRegistry *reg,
-                      const char *in_path,
-                      const char *out_path)
+/* Two names can lead to one file: "a.png", "./a.png" or a link to it. */
+static int same_file(const char *a, const char *b)
 {
-    if (strcmp(in_path, out_path) == 0) {
-        fprintf(stderr, "Error: input and output paths must be different.\n");
-        return EXIT_FAILURE;
+#ifdef _WIN32
+    /* No file numbers here, so compare the full paths. A hard link is missed,
+     * but saving through a new file (below) leaves the other name alone. */
+    char full_a[_MAX_PATH], full_b[_MAX_PATH];
+    return _fullpath(full_a, a, _MAX_PATH) && _fullpath(full_b, b, _MAX_PATH) &&
+           _stricmp(full_a, full_b) == 0;
+#else
+    struct stat x, y;
+    return stat(a, &x) == 0 && stat(b, &y) == 0 &&
+           x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+#endif
+}
+
+/* Saves to "<name>.part" first and renames it when all of it is written. So
+ * if saving fails, a file that already had the name is still there. */
+static int save_safely(const ImageDriver *driver, const char *path, const Image *img)
+{
+    size_t size = strlen(path) + sizeof ".part";
+    char  *part = malloc(size);
+    if (!part) {
+        set_error("There is not enough memory to save this picture.");
+        return -1;
+    }
+    snprintf(part, size, "%s.part", path);
+
+    FILE *f = fopen(part, "wbx");                 /* x: never open an old file */
+    if (!f) {
+        set_error("Cannot create '%s'. Is the folder there, or is this file "
+                  "left from an earlier run?", part);
+        free(part);
+        return -1;
+    }
+    fclose(f);
+
+    int result = driver->save(part, img);
+    if (result == 0) {
+#ifdef _WIN32
+        remove(path);                             /* rename cannot replace here */
+#endif
+        result = rename(part, path);
+        if (result != 0) set_error("Cannot write to '%s'.", path);
+    }
+    if (result != 0) remove(part);
+    free(part);
+    return result;
+}
+
+/* amount_text is NULL when the person gave no amount. */
+static int apply(const char *name, const char *in_path, const char *out_path,
+                 const char *amount_text)
+{
+    const Filter *filter = filter_find(name);
+    if (!filter) return fail();
+
+    int amount = filter->start;
+    if (amount_text) {
+        char *end;
+        errno = 0;
+        long value = strtol(amount_text, &end, 10);
+        if (end == amount_text || *end != '\0' || errno != 0 ||
+            value < INT_MIN || value > INT_MAX) {
+            set_error("The amount must be a whole number, not '%s'.", amount_text);
+            return fail();
+        }
+        amount = (int)value;
     }
 
-    const ImageDriver *in_drv = registry_detect(reg, in_path);
-    if (!in_drv) {
-        fprintf(stderr,
-                "Error: unsupported input format for '%s'.\n", in_path);
-        return EXIT_FAILURE;
+    if (same_file(in_path, out_path)) {
+        set_error("The input and the output are the same file. Choose another "
+                  "output name.");
+        return fail();
     }
 
-    const char *out_ext = strrchr(out_path, '.');
-    const ImageDriver *out_drv = registry_find_by_extension(reg, out_ext);
-    if (!out_drv) {
-        fprintf(stderr,
-                "Error: unsupported output format for '%s'.\n"
-                "  Supported extensions:", out_path);
-        for (size_t i = 0; i < reg->count; i++)
-            fprintf(stderr, " %s", reg->drivers[i]->extension);
-        fprintf(stderr, "\n");
-        return EXIT_FAILURE;
-    }
+    /* Look at both names before doing any work. */
+    const ImageDriver *in_driver  = driver_for_reading(in_path);
+    const ImageDriver *out_driver = in_driver ? driver_for_writing(out_path) : NULL;
+    if (!in_driver || !out_driver) return fail();
 
     Image img = {0};
-    printf("Loading  '%s' via %s driver...\n", in_path,  in_drv->name);
-    if (in_drv->load(in_path, &img) != 0)
-        return EXIT_FAILURE;
-
-    filter_invert(&img);
-
-    printf("Saving   '%s' via %s driver...\n", out_path, out_drv->name);
-    int result = out_drv->save(out_path, &img);
-
-    in_drv->free_data(&img);
-
-    if (result == 0)
-        printf("Done. Written to '%s'.\n", out_path);
-    return (result == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (in_driver->load(in_path, &img) != 0) return fail();
+    if (filter_apply(&img, filter, amount) != 0 ||
+        save_safely(out_driver, out_path, &img) != 0) {
+        image_free(&img);
+        return fail();
+    }
+    image_free(&img);
+    printf("Saved %s\n", out_path);
+    return EXIT_SUCCESS;
 }
 
-
-static void print_usage(const char *prog)
+static void print_usage(const char *program)
 {
     fprintf(stderr,
-            "Universal Image Processing Library\n"
-            "\n"
             "Usage:\n"
-            "  %s info   <input>              Print image metadata\n"
-            "  %s invert <input> <output>     Apply colour-negative filter\n"
+            "  %s info <file>\n"
+            "  %s apply <filter> <in> <out> [amount]\n"
+            "  %s invert <in> <out>\n"
             "\n"
-            "Supported formats (compiled in):\n"
-            "  BMP  -- always available\n"
-            "  PNG  -- requires -DHAVE_LIBPNG  and -lpng\n"
-            "  JPEG -- requires -DHAVE_LIBJPEG and -ljpeg\n"
-            "\n"
-            "Examples:\n"
-            "  %s info   photo.bmp\n"
-            "  %s invert photo.bmp photo_neg.bmp\n"
-            "  %s invert photo.bmp photo_neg.png   (cross-format)\n",
-            prog, prog, prog, prog, prog);
+            "Filters:\n", program, program, program);
+    for (int i = 0; i < filter_count; i++) {
+        const Filter *f = &filters[i];
+        fprintf(stderr, "  %-11s", f->name);
+        if (f->min != f->max)
+            fprintf(stderr, " amount %d to %d, normally %d", f->min, f->max, f->start);
+        fprintf(stderr, "\n");
+    }
 }
-
 
 int main(int argc, char *argv[])
 {
-    if (argc < 2) {
-        print_usage(argv[0]);
-        return EXIT_FAILURE;
-    }
+    if (argc == 3 && strcmp(argv[1], "info") == 0)
+        return print_info(argv[2]);
+    if (argc == 4 && strcmp(argv[1], "invert") == 0)
+        return apply("invert", argv[2], argv[3], NULL);
+    if ((argc == 5 || argc == 6) && strcmp(argv[1], "apply") == 0)
+        return apply(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
 
-    DriverRegistry reg;
-    build_registry(&reg);
-
-    if (strcmp(argv[1], "info") == 0) {
-        if (argc != 3) {
-            fprintf(stderr,
-                    "Error: 'info' requires exactly one file argument.\n"
-                    "Usage: %s info <file>\n", argv[0]);
-            return EXIT_FAILURE;
-        }
-        return cmd_info(&reg, argv[2]);
-    }
-
-    if (strcmp(argv[1], "invert") == 0) {
-        if (argc != 4) {
-            fprintf(stderr,
-                    "Error: 'invert' requires an input and an output file.\n"
-                    "Usage: %s invert <input> <output>\n", argv[0]);
-            return EXIT_FAILURE;
-        }
-        return cmd_invert(&reg, argv[2], argv[3]);
-    }
-
-    fprintf(stderr, "Error: unknown command '%s'.\n\n", argv[1]);
-    print_usage(argv[0]);
+    print_usage(argc > 0 ? argv[0] : "image_tool");
     return EXIT_FAILURE;
 }

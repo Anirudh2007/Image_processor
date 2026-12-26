@@ -1,180 +1,183 @@
-/*
- * bmp_driver.c — BMP ImageDriver implementation.
- */
-
 #include "image.h"
-#include "bmp_core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-/* "BM" in ASCII — the BMP magic number. */
-static const uint8_t BMP_MAGIC[] = { 0x42, 0x4D };
+#define HEADER_BYTES 54   /* 14 for the file header, 40 for the picture header */
 
+static const uint8_t BMP_MAGIC[] = { 'B', 'M' };
+
+/* The header fields this driver uses. */
+typedef struct {
+    uint32_t pixel_offset;
+    uint32_t header_size;
+    int32_t  width;
+    int32_t  height;        /* below zero: the top row comes first */
+    uint16_t bits_per_pixel;
+    uint32_t compression;   /* 0 = none */
+} BmpHeader;
+
+/* BMP stores the lowest byte first. Building the number byte by byte works
+ * on every machine, which copying the bytes into a struct does not. */
+static uint32_t read_number(const uint8_t *p, int bytes)
+{
+    uint32_t value = 0;
+    for (int i = bytes - 1; i >= 0; i--) value = value << 8 | p[i];
+    return value;
+}
+
+static void write_number(uint8_t *p, uint32_t value, int bytes)
+{
+    for (int i = 0; i < bytes; i++) p[i] = (uint8_t)(value >> (8 * i));
+}
+
+/* Each row in the file is filled up to a multiple of 4 bytes. */
+static size_t padded_row_bytes(int width, int bytes_per_pixel)
+{
+    return ((size_t)width * bytes_per_pixel + 3) / 4 * 4;
+}
+
+static int read_header(FILE *f, BmpHeader *h)
+{
+    uint8_t b[HEADER_BYTES];
+    if (fread(b, 1, sizeof b, f) != sizeof b) {
+        set_error("The BMP file is cut short.");
+        return -1;
+    }
+    h->pixel_offset   = read_number(b + 10, 4);
+    h->header_size    = read_number(b + 14, 4);
+    h->width          = (int32_t)read_number(b + 18, 4);
+    h->height         = (int32_t)read_number(b + 22, 4);
+    h->bits_per_pixel = (uint16_t)read_number(b + 28, 2);
+    h->compression    = read_number(b + 30, 4);
+    return 0;
+}
+
+static int load_pixels(FILE *f, Image *img)
+{
+    BmpHeader h;
+    if (read_header(f, &h) != 0) return -1;
+
+    if (h.header_size < 40 || h.compression != 0 ||
+        (h.bits_per_pixel != 24 && h.bits_per_pixel != 32)) {
+        set_error("Only plain 24-bit and 32-bit BMP files work. This one is "
+                  "%d-bit, or it is compressed or an older kind.",
+                  h.bits_per_pixel);
+        return -1;
+    }
+
+    int     top_first = h.height < 0;
+    int64_t height    = top_first ? -(int64_t)h.height : h.height;
+    if (image_alloc(img, h.width, height, 3) != 0) return -1;
+
+    int      file_bytes = h.bits_per_pixel / 8;
+    size_t   row_bytes  = padded_row_bytes(img->width, file_bytes);
+    uint8_t *row        = malloc(row_bytes);
+    if (!row) {
+        set_error("There is not enough memory for this picture.");
+        return -1;
+    }
+
+    int ok = h.pixel_offset >= HEADER_BYTES && h.pixel_offset <= INT32_MAX &&
+             fseek(f, (long)h.pixel_offset, SEEK_SET) == 0;
+    for (int i = 0; ok && i < img->height; i++) {
+        if (fread(row, 1, row_bytes, f) != row_bytes) {
+            ok = 0;
+            break;
+        }
+        int      y   = top_first ? i : img->height - 1 - i;
+        uint8_t *out = img->data + (size_t)y * img->width * 3;
+        for (int x = 0; x < img->width; x++) {
+            const uint8_t *in = row + (size_t)x * file_bytes;
+            out[x * 3 + 0] = in[2];   /* the file stores blue, green, red */
+            out[x * 3 + 1] = in[1];
+            out[x * 3 + 2] = in[0];
+        }
+    }
+    free(row);
+    if (!ok) set_error("The BMP file is damaged or cut short.");
+    return ok ? 0 : -1;
+}
 
 static int bmp_load(const char *path, Image *img)
 {
-    BMPFileHeader fhdr;
-    BMPInfoHeader ihdr;
-
-    if (parse_bmp_headers(path, &fhdr, &ihdr) != 0)
-        return -1;
-
-    int32_t width    = (ihdr.width  < 0) ? -ihdr.width  : ihdr.width;
-    int32_t height   = (ihdr.height < 0) ? -ihdr.height : ihdr.height;
-    int     channels = ihdr.bits_per_pixel / 8;
-
-    if (width == 0 || height == 0 || channels == 0) {
-        fprintf(stderr, "bmp_load: invalid dimensions (%dx%d, %d ch) in '%s'.\n",
-                width, height, channels, path);
-        return -1;
-    }
-
-    int32_t unpadded_row = width * channels;
-    int32_t padded_row   = (unpadded_row + 3) & ~3; /* round up to multiple of 4 */
-
-    uint8_t *data = malloc((size_t)unpadded_row * (size_t)height);
-    if (!data) {
-        perror("bmp_load: malloc");
-        return -1;
-    }
-
     FILE *f = fopen(path, "rb");
     if (!f) {
-        perror(path);
-        free(data);
+        set_error("Cannot open '%s'.", path);
         return -1;
     }
-
-    if (fseek(f, (long)fhdr.pixel_offset, SEEK_SET) != 0) {
-        perror("bmp_load: fseek");
-        fclose(f);
-        free(data);
-        return -1;
-    }
-
-    uint8_t *row_buf = malloc((size_t)padded_row);
-    if (!row_buf) {
-        perror("bmp_load: row_buf malloc");
-        fclose(f);
-        free(data);
-        return -1;
-    }
-
-    for (int32_t row = 0; row < height; row++) {
-        if (fread(row_buf, 1, (size_t)padded_row, f) != (size_t)padded_row) {
-            fprintf(stderr, "bmp_load: short read at row %d of '%s'.\n", row, path);
-            free(row_buf);
-            fclose(f);
-            free(data);
-            return -1;
-        }
-        memcpy(data + (size_t)row * (size_t)unpadded_row,
-               row_buf,
-               (size_t)unpadded_row);
-    }
-
-    free(row_buf);
+    int result = load_pixels(f, img);
     fclose(f);
-
-    img->data     = data;
-    img->width    = width;
-    img->height   = height;
-    img->channels = channels;
-    return 0;
+    if (result != 0) image_free(img);
+    return result;
 }
-
 
 static int bmp_save(const char *path, const Image *img)
 {
-    if (!img || !img->data) {
-        fprintf(stderr, "bmp_save: NULL image or data.\n");
+    size_t   row_bytes = padded_row_bytes(img->width, 3);
+    uint32_t pixels    = (uint32_t)(row_bytes * img->height);
+
+    /* calloc fills the row with zeros, so the padding is already right. */
+    uint8_t *row = calloc(1, row_bytes);
+    if (!row) {
+        set_error("There is not enough memory to save this picture.");
         return -1;
     }
-
-    int32_t unpadded_row     = img->width * img->channels;
-    int32_t padded_row       = (unpadded_row + 3) & ~3;
-    uint32_t pixel_data_size = (uint32_t)padded_row * (uint32_t)img->height;
-    uint32_t file_size       = 14u + 40u + pixel_data_size;
-
-    BMPFileHeader fhdr;
-    memset(&fhdr, 0, sizeof(fhdr));
-    fhdr.signature    = 0x4D42;
-    fhdr.file_size    = file_size;
-    fhdr.pixel_offset = 14u + 40u;  /* No colour table */
-
-    BMPInfoHeader ihdr;
-    memset(&ihdr, 0, sizeof(ihdr));
-    ihdr.header_size    = 40u;
-    ihdr.width          = img->width;
-    ihdr.height         = img->height; /* Positive = bottom-up (standard) */
-    ihdr.color_planes   = 1;
-    ihdr.bits_per_pixel = (uint16_t)(img->channels * 8);
-    ihdr.compression    = 0;           /* BI_RGB — uncompressed */
-    ihdr.image_size     = pixel_data_size;
-
     FILE *f = fopen(path, "wb");
     if (!f) {
-        perror(path);
+        set_error("Cannot write to '%s'.", path);
+        free(row);
         return -1;
     }
 
-    if (fwrite(&fhdr, sizeof(fhdr), 1, f) != 1 ||
-        fwrite(&ihdr, sizeof(ihdr), 1, f) != 1) {
-        fprintf(stderr, "bmp_save: failed to write headers to '%s'.\n", path);
-        fclose(f);
-        return -1;
-    }
+    uint8_t header[HEADER_BYTES] = { 'B', 'M' };
+    write_number(header +  2, HEADER_BYTES + pixels, 4);   /* file size */
+    write_number(header + 10, HEADER_BYTES, 4);            /* where pixels start */
+    write_number(header + 14, 40, 4);                      /* picture header size */
+    write_number(header + 18, (uint32_t)img->width, 4);
+    write_number(header + 22, (uint32_t)img->height, 4);
+    write_number(header + 26, 1, 2);                       /* colour planes */
+    write_number(header + 28, 24, 2);                      /* bits per pixel */
+    write_number(header + 34, pixels, 4);
+    int ok = fwrite(header, 1, sizeof header, f) == sizeof header;
 
-    static const uint8_t PAD[3] = {0, 0, 0};
-    int32_t pad_len = padded_row - unpadded_row;
-
-    for (int32_t row = 0; row < img->height; row++) {
-        const uint8_t *rowp = img->data + (size_t)row * (size_t)unpadded_row;
-        if (fwrite(rowp, 1, (size_t)unpadded_row, f) != (size_t)unpadded_row) {
-            fprintf(stderr, "bmp_save: pixel write failed at row %d.\n", row);
-            fclose(f);
-            return -1;
+    for (int y = img->height - 1; ok && y >= 0; y--) {     /* bottom row first */
+        image_row_on_white(img, y, row);
+        for (int x = 0; x < img->width; x++) {             /* RGB to BGR */
+            uint8_t red    = row[x * 3];
+            row[x * 3]     = row[x * 3 + 2];
+            row[x * 3 + 2] = red;
         }
-        if (pad_len > 0) {
-            if (fwrite(PAD, 1, (size_t)pad_len, f) != (size_t)pad_len) {
-                fprintf(stderr, "bmp_save: padding write failed at row %d.\n", row);
-                fclose(f);
-                return -1;
-            }
-        }
+        ok = fwrite(row, 1, row_bytes, f) == row_bytes;
     }
+    free(row);
 
+    /* The last bytes reach the disk in fclose, so it can fail as well. */
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) set_error("Could not write all of '%s'. Is the disk full?", path);
+    return ok ? 0 : -1;
+}
+
+static void bmp_print_details(const char *path)
+{
+    BmpHeader h;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    if (read_header(f, &h) == 0) {
+        printf("Row order:     %s\n", h.height < 0 ? "top row first"
+                                                   : "bottom row first");
+        printf("Bits a pixel:  %d\n", h.bits_per_pixel);
+        printf("Pixels start:  byte %u\n", h.pixel_offset);
+    }
     fclose(f);
-    return 0;
 }
-
-
-static void bmp_free_data(Image *img)
-{
-    if (!img) return;
-    free(img->data);
-    img->data = NULL;
-}
-
-
-static void bmp_get_info(const char *path)
-{
-    BMPFileHeader fhdr;
-    BMPInfoHeader ihdr;
-    if (parse_bmp_headers(path, &fhdr, &ihdr) == 0)
-        print_bmp_metadata(&fhdr, &ihdr);
-}
-
 
 const ImageDriver bmp_driver = {
-    .name      = "BMP",
-    .extension = ".bmp",
-    .magic     = BMP_MAGIC,
-    .magic_len = sizeof(BMP_MAGIC),
-    .load      = bmp_load,
-    .save      = bmp_save,
-    .free_data = bmp_free_data,
-    .get_info  = bmp_get_info,
+    .name          = "BMP",
+    .extensions    = { ".bmp", NULL },
+    .magic         = BMP_MAGIC,
+    .magic_len     = sizeof BMP_MAGIC,
+    .load          = bmp_load,
+    .save          = bmp_save,
+    .print_details = bmp_print_details,
 };

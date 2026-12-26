@@ -1,55 +1,46 @@
-/*
- * png_driver.c — PNG ImageDriver implementation.
- *
- * REQUIRES: libpng  (https://libpng.org)
- * Install (Ubuntu/Debian): sudo apt install libpng-dev
- * Install (macOS/Homebrew): brew install libpng
- * Install (MinGW/MSYS2):   pacman -S mingw-w64-x86_64-libpng
- */
+#ifdef HAVE_LIBPNG
 
 #include "image.h"
 
+#include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-#ifdef HAVE_LIBPNG
-#include <png.h>
-#endif
+static const uint8_t PNG_MAGIC[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
 
-/* PNG magic: \x89 P N G \r \n \x1a \n  (8 bytes) */
-static const uint8_t PNG_MAGIC[] = {
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
-};
+/* libpng calls this when something is wrong. It must not return, so it jumps
+ * back to the setjmp line of the function that was running. */
+static void on_error(png_structp png, png_const_charp message)
+{
+    set_error("PNG problem: %s.", message);
+    png_longjmp(png, 1);
+}
 
+static void on_warning(png_structp png, png_const_charp message)
+{
+    (void)png;
+    (void)message;
+}
 
 static int png_load(const char *path, Image *img)
 {
-#ifndef HAVE_LIBPNG
-    (void)path; (void)img;
-    fprintf(stderr, "png_load: library not available. "
-                    "Recompile with -DHAVE_LIBPNG -lpng.\n");
-    return -1;
-#else
     FILE *f = fopen(path, "rb");
-    if (!f) { perror(path); return -1; }
-
-    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING,
-                                              NULL, NULL, NULL);
-    if (!png) {
-        fclose(f);
-        fprintf(stderr, "png_load: png_create_read_struct failed.\n");
+    if (!f) {
+        set_error("Cannot open '%s'.", path);
         return -1;
     }
-
-    png_infop info = png_create_info_struct(png);
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                             on_error, on_warning);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
     if (!info) {
+        set_error("There is not enough memory for this picture.");
         png_destroy_read_struct(&png, NULL, NULL);
         fclose(f);
         return -1;
     }
 
-    if (setjmp(png_jmpbuf(png))) {
+    if (setjmp(png_jmpbuf(png))) {                /* libpng jumps to here */
+        image_free(img);
         png_destroy_read_struct(&png, &info, NULL);
         fclose(f);
         return -1;
@@ -58,67 +49,45 @@ static int png_load(const char *path, Image *img)
     png_init_io(png, f);
     png_read_info(png, info);
 
-    png_set_strip_16(png);
-    png_set_packing(png);
-    png_set_expand(png);
+    /* Ask for 8-bit RGB or RGBA, whatever kind of PNG the file is. */
+    png_set_expand(png);                          /* palette, 1 to 4 bits, tRNS */
+    png_set_scale_16(png);
     png_set_gray_to_rgb(png);
+    int passes = png_set_interlace_handling(png);
     png_read_update_info(png, info);
-    int32_t width    = (int32_t)png_get_image_width (png, info);
-    int32_t height   = (int32_t)png_get_image_height(png, info);
-    int     channels = (int)    png_get_channels    (png, info);
 
-    size_t row_bytes = (size_t)width * (size_t)channels;
-    uint8_t *data = malloc(row_bytes * (size_t)height);
-    if (!data) {
-        png_destroy_read_struct(&png, &info, NULL);
-        fclose(f);
-        perror("png_load: malloc");
-        return -1;
-    }
+    if (image_alloc(img, png_get_image_width(png, info),
+                    png_get_image_height(png, info),
+                    png_get_channels(png, info)) != 0)
+        png_longjmp(png, 1);                      /* the error is already set */
 
-    png_bytep *row_ptrs = malloc((size_t)height * sizeof(png_bytep));
-    if (!row_ptrs) {
-        free(data);
-        png_destroy_read_struct(&png, &info, NULL);
-        fclose(f);
-        return -1;
-    }
-    for (int32_t r = 0; r < height; r++)
-        row_ptrs[r] = (png_bytep)(data + (size_t)r * row_bytes);
-
-    png_read_image(png, row_ptrs);
+    for (int pass = 0; pass < passes; pass++)
+        for (int y = 0; y < img->height; y++)
+            png_read_row(png, img->data + (size_t)y * img->width * img->channels,
+                         NULL);
     png_read_end(png, NULL);
 
-    free(row_ptrs);
     png_destroy_read_struct(&png, &info, NULL);
     fclose(f);
-
-    img->data     = data;
-    img->width    = width;
-    img->height   = height;
-    img->channels = channels;
     return 0;
-#endif /* HAVE_LIBPNG */
 }
-
 
 static int png_save(const char *path, const Image *img)
 {
-#ifndef HAVE_LIBPNG
-    (void)path; (void)img;
-    fprintf(stderr, "png_save: library not available. "
-                    "Recompile with -DHAVE_LIBPNG -lpng.\n");
-    return -1;
-#else
     FILE *f = fopen(path, "wb");
-    if (!f) { perror(path); return -1; }
-
-    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING,
-                                               NULL, NULL, NULL);
-    if (!png) { fclose(f); return -1; }
-
-    png_infop info = png_create_info_struct(png);
-    if (!info) { png_destroy_write_struct(&png, NULL); fclose(f); return -1; }
+    if (!f) {
+        set_error("Cannot write to '%s'.", path);
+        return -1;
+    }
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL,
+                                              on_error, on_warning);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    if (!info) {
+        set_error("There is not enough memory to save this picture.");
+        png_destroy_write_struct(&png, NULL);
+        fclose(f);
+        return -1;
+    }
 
     if (setjmp(png_jmpbuf(png))) {
         png_destroy_write_struct(&png, &info);
@@ -127,67 +96,32 @@ static int png_save(const char *path, const Image *img)
     }
 
     png_init_io(png, f);
-
-    int color_type;
-    switch (img->channels) {
-        case 1: color_type = PNG_COLOR_TYPE_GRAY;       break;
-        case 3: color_type = PNG_COLOR_TYPE_RGB;        break;
-        case 4: color_type = PNG_COLOR_TYPE_RGB_ALPHA;  break;
-        default:
-            fprintf(stderr, "png_save: unsupported channel count %d.\n",
-                    img->channels);
-            png_destroy_write_struct(&png, &info);
-            fclose(f);
-            return -1;
-    }
-
-    png_set_IHDR(png, info,
-                 (png_uint_32)img->width,
-                 (png_uint_32)img->height,
-                 8,               /* bit depth */
-                 color_type,
-                 PNG_INTERLACE_NONE,
-                 PNG_COMPRESSION_TYPE_DEFAULT,
+    png_set_IHDR(png, info, (png_uint_32)img->width, (png_uint_32)img->height, 8,
+                 img->channels == 4 ? PNG_COLOR_TYPE_RGB_ALPHA : PNG_COLOR_TYPE_RGB,
+                 PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT,
                  PNG_FILTER_TYPE_DEFAULT);
-
     png_write_info(png, info);
+    for (int y = 0; y < img->height; y++)
+        png_write_row(png, img->data + (size_t)y * img->width * img->channels);
+    png_write_end(png, NULL);
+    png_destroy_write_struct(&png, &info);
 
-    size_t row_bytes = (size_t)img->width * (size_t)img->channels;
-    png_bytep *row_ptrs = malloc((size_t)img->height * sizeof(png_bytep));
-    if (!row_ptrs) {
-        png_destroy_write_struct(&png, &info);
-        fclose(f);
+    if (fclose(f) != 0) {
+        set_error("Could not write all of '%s'. Is the disk full?", path);
         return -1;
     }
-    for (int32_t r = 0; r < img->height; r++)
-        row_ptrs[r] = (png_bytep)(img->data + (size_t)r * row_bytes);
-
-    png_write_image(png, row_ptrs);
-    png_write_end(png, NULL);
-
-    free(row_ptrs);
-    png_destroy_write_struct(&png, &info);
-    fclose(f);
     return 0;
-#endif /* HAVE_LIBPNG */
 }
-
-
-static void png_free_data(Image *img)
-{
-    if (!img) return;
-    free(img->data);
-    img->data = NULL;
-}
-
 
 const ImageDriver png_driver = {
-    .name      = "PNG",
-    .extension = ".png",
-    .magic     = PNG_MAGIC,
-    .magic_len = sizeof(PNG_MAGIC),
-    .load      = png_load,
-    .save      = png_save,
-    .free_data = png_free_data,
-    .get_info  = NULL,   /* Falls back to generic info in main.c */
+    .name       = "PNG",
+    .extensions = { ".png", NULL },
+    .magic      = PNG_MAGIC,
+    .magic_len  = sizeof PNG_MAGIC,
+    .load       = png_load,
+    .save       = png_save,
 };
+
+#else
+typedef int png_is_switched_off;   /* a C file must not be empty */
+#endif

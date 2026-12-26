@@ -1,90 +1,60 @@
-# ============================================================
-#  Universal Image Processing Library — Makefile
-#  Targets: all (default), clean, run
-# ============================================================
-
-# --- Toolchain ---
-CC := gcc
-
-# --- Compiler flags ---
-# -Wall -Wextra  : broad + extended warnings
-# -std=c11       : required for _Static_assert and designated initialisers
-# -pedantic      : reject non-ISO extensions
-# -Iinclude      : find all public headers without relative paths
-CFLAGS := -Wall -Wextra -std=c11 -pedantic -Iinclude
-
-# --- Linker flags ---
-# Uncomment the libraries you have installed:
+# make                    build image_tool with BMP, PNG and JPEG
+# make PNG=0 JPEG=0       build with BMP only, no libraries needed
+# make test               C tests
+# make test-memory        the same tests with memory checks switched on
+# make fuzz               feed thousands of damaged files to the drivers
+# make clean
 #
-#   libpng:          sudo apt install libpng-dev          (Debian/Ubuntu)
-#                    brew install libpng                  (macOS)
-#                    pacman -S mingw-w64-x86_64-libpng    (MSYS2/MinGW)
-#
-#   libjpeg-turbo:   sudo apt install libjpeg-turbo8-dev
-#                    brew install jpeg-turbo
-#                    pacman -S mingw-w64-x86_64-libjpeg-turbo
-#
-# When you uncomment a -l flag, also uncomment the matching -DHAVE_* flag
-# so the driver code compiles with actual library calls instead of stubs.
-LDFLAGS :=
-# LDFLAGS += -lpng
-# LDFLAGS += -ljpeg
+# Ubuntu: sudo apt install libpng-dev libjpeg-dev
+# After changing PNG= or JPEG=, run "make clean" first.
 
-# Matching compile-time feature flags (mirror LDFLAGS choices above):
-# CFLAGS += -DHAVE_LIBPNG
-# CFLAGS += -DHAVE_LIBJPEG
+CC     ?= gcc
+CFLAGS ?= -O2
+CFLAGS += -std=c11 -Wall -Wextra -pedantic -Iinclude
+LDLIBS  = -lm
+PNG    ?= 1
+JPEG   ?= 1
 
-# --- Target executable ---
-TARGET := image_tool
+ifeq ($(PNG),1)
+CFLAGS += -DHAVE_LIBPNG
+LDLIBS += -lpng
+endif
+ifeq ($(JPEG),1)
+CFLAGS += -DHAVE_LIBJPEG
+LDLIBS += -ljpeg
+endif
 
-# --- Directories ---
-SRC_DIR := src
-OBJ_DIR := obj
+LIB_SRC := $(filter-out src/main.c, $(wildcard src/*.c src/drivers/*.c))
+HEADERS := $(wildcard include/*.h)
+CHECKED := -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
 
-# --- Source discovery ---
-# Collect every .c file under src/ AND src/drivers/.
-# Adding a new driver (e.g., src/drivers/tiff_driver.c) is picked up
-# automatically — no changes needed in this Makefile.
-SRCS := $(wildcard $(SRC_DIR)/*.c) \
-        $(wildcard $(SRC_DIR)/drivers/*.c)
+.PHONY: all test test-memory fuzz clean
+all: image_tool
 
-# --- Object files ---
-# Map:  src/foo.c           -> obj/foo.o
-#       src/drivers/bar.c   -> obj/drivers/bar.o
-OBJS := $(patsubst $(SRC_DIR)/%.c, $(OBJ_DIR)/%.o, $(SRCS))
+image_tool: src/main.c $(LIB_SRC) $(HEADERS)
+	$(CC) $(CFLAGS) -o $@ src/main.c $(LIB_SRC) $(LDLIBS)
 
-# ============================================================
-#  Default target
-# ============================================================
-.PHONY: all clean run
+build/tests: tests/tests.c $(LIB_SRC) $(HEADERS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tests/tests.c $(LIB_SRC) $(LDLIBS)
 
-all: $(TARGET)
+build/tests-checked: tests/tests.c $(LIB_SRC) $(HEADERS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CHECKED) -o $@ tests/tests.c $(LIB_SRC) $(LDLIBS)
 
-# Link all object files into the final binary.
-$(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-	@echo "Build successful -> $(TARGET)"
+build/fuzz: tests/fuzz.c $(LIB_SRC) $(HEADERS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CHECKED) -o $@ tests/fuzz.c $(LIB_SRC) $(LDLIBS)
 
-# ============================================================
-#  Compilation rule — handles both src/*.c and src/drivers/*.c
-#
-#  '@mkdir -p $(dir $@)' creates obj/drivers/ the first time a driver
-#  object file is needed, so make never fails writing to a missing dir.
-# ============================================================
-$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
+test: build/tests
+	./build/tests build
 
-# ============================================================
-#  clean — remove all build artefacts
-# ============================================================
+test-memory: build/tests-checked
+	./build/tests-checked build
+
+fuzz: build/fuzz build/tests
+	./build/tests build
+	./build/fuzz build 20000
+
 clean:
-	rm -rf $(OBJ_DIR) $(TARGET) $(TARGET).exe
-	@echo "Cleaned."
-
-# ============================================================
-#  run — quick smoke-test shortcut
-#  Usage: make run ARGS="info test_images/photo.bmp"
-# ============================================================
-run: all
-	./$(TARGET) $(ARGS)
+	rm -rf build image_tool image_tool.exe
