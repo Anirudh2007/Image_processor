@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Image processor</title>
+<meta name="description" content="Seven photo filters written in C, with the numbers behind any pixel.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#96191a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2396191a' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23f8f7f5' d='M3 2h10v12H3z'/%3E%3Cpath fill='%232a0a08' d='M4.5 3.5h7v7h-7z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#filters">Skip to filters</a>
+
+<main id="desk">
+  <svg id="line" viewBox="0 0 1440 60" preserveAspectRatio="none" aria-hidden="true">
+    <path class="shade" d="M-10 13C240 30 420 35 700 33S1230 24 1450 8"/>
+    <path d="M-10 9C240 26 420 31 700 29S1230 20 1450 4"/>
+  </svg>
+
+  <header>
+    <h1>Image processor</h1>
+    <p><span class="long">Drop your own photo in the tray. It is</span><span class="short">Your photo is</span> not uploaded.</p>
+    <input id="file" class="unseen" type="file" name="picture" accept="image/jpeg,image/png,image/bmp,.bmp">
+    <label for="file" class="button">Open<span class="long">&nbsp;picture</span></label>
+  </header>
+
+  <div class="save">
+    <ul id="dried" aria-label="Pictures you saved"></ul>
+    <label for="format">Save as</label>
+    <span class="select">
+      <select id="format" name="format">
+        <option value=".jpg">JPEG</option>
+        <option value=".png">PNG</option>
+        <option value=".bmp">BMP</option>
+      </select>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>
+    </span>
+    <button id="download" class="primary" type="button" disabled>Save</button>
+  </div>
+
+  <p id="error" role="alert"></p>
+
+  <section id="photo" aria-label="Picture">
+    <svg id="tray" aria-hidden="true"></svg>
+    <div id="print">
+      <svg id="tongs" viewBox="-40 -232 80 262" aria-hidden="true">
+        <path class="cast" d="M10-214C34-190 38-120 24-60 18-34 12-12 9 6H-1C-4-14-12-36-16-60-28-122-20-192-2-214Z"/>
+        <path class="arm" d="M-3-222C-26-206-32-150-24-92-19-58-9-30-5-2L2-3C2-34-7-64-12-94-18-146-15-190-1-206Z"/>
+        <path class="arm" d="M3-222C25-207 32-152 25-94 20-60 11-32 6-3L-1-4C0-34 8-64 13-96 18-146 15-190 1-206Z"/>
+        <path class="shine" d="M-21-150C-22-120-17-86-11-60M21-168C23-140 21-112 17-88"/>
+        <path class="grip" d="M-13-34C-9-20-7-8-6 6-5 13 1 13 2 6 2-8 0-22-4-37Z"/>
+        <path class="grip" d="M13-35C10-21 8-8 7 6 6 13 0 13-1 6-1-8 1-22 4-38Z"/>
+        <circle class="arm" cx="0" cy="-213" r="9.5"/>
+        <circle class="hole" cx="0" cy="-213" r="3.5"/>
+      </svg>
+      <div id="stage" class="empty">
+        <p id="blank">Getting the first print ready…</p>
+        <div id="window">
+          <canvas id="before" role="img" aria-label="Before the filter"></canvas>
+          <canvas id="after" role="img" aria-label="After the filter"></canvas>
+          <span class="side left" aria-hidden="true"><b>Before</b></span>
+          <span class="side right" aria-hidden="true"><b>After</b></span>
+          <div id="divider"></div>
+          <input id="split" type="range" min="0" max="100" value="60" aria-label="Divider between before and after">
+        </div>
+        <svg id="water" viewBox="0 0 400 300" preserveAspectRatio="none" aria-hidden="true">
+          <path class="deep"/><path class="crest"/>
+        </svg>
+        <div id="loupe-mark">
+          <svg class="holder" viewBox="-110 -110 330 330" aria-hidden="true">
+            <path class="cast" d="M74 92 92 74 206 176C214 186 212 200 202 208 192 214 182 212 176 204Z"/>
+            <path class="ferrule" d="M60 76 76 60 101 84 85 100Z"/>
+            <path class="handle" d="M84 99C88 90 92 87 100 83 126 104 160 134 197 171 205 181 205 193 197 200 189 207 177 205 170 197 138 164 108 130 84 99Z"/>
+            <path class="shine" d="M107 95C132 116 160 142 186 169"/>
+          </svg>
+          <div id="lens">
+            <canvas id="around" width="5" height="5" aria-hidden="true"></canvas>
+            <table id="cells"><caption class="unseen"></caption><tbody></tbody></table>
+          </div>
+          <svg class="rim" viewBox="-110 -110 220 220" aria-hidden="true">
+            <circle class="steel" r="92"/>
+            <circle class="dark" r="98"/>
+            <circle class="dark" r="86.5"/>
+            <path class="glint" d="M-77-34C-68-56-50-73-28-81M-83-14C-82-18-81-22-80-25"/>
+            <path class="glint" d="M62 56C52 68 38 77 22 82"/>
+          </svg>
+          <span id="hint" aria-hidden="true">Drag me<span class="long"> to the eye</span></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="film">
+    <svg id="cassette" viewBox="0 0 96 168" aria-hidden="true">
+      <path class="cast" d="M10 24H88L98 34V160L88 168H12Z"/>
+      <path class="knob" d="M33 2C40 0 56 0 63 2V17H33Z"/>
+      <path class="slit" d="M41 2V15M48 1V15M55 2V15"/>
+      <path class="cap" d="M4 17C30 12 62 12 88 17V31C62 35 30 35 4 31Z"/>
+      <path class="can" d="M7 30C32 34 60 34 85 30V146C60 150 32 150 7 146Z"/>
+      <path class="band" d="M7 52C32 56 60 56 85 52V118C60 122 32 122 7 118Z"/>
+      <path class="cap" d="M4 145C30 149 62 149 88 145V159C62 164 30 164 4 159Z"/>
+      <path class="lip" d="M79 26H96V152H79C82 150 82 28 79 26Z"/>
+      <path class="shine" d="M17 40V137M23 58V110"/>
+      <text x="44" y="86">C11</text>
+      <text class="little" x="44" y="106">8 frames</text>
+    </svg>
+    <div id="filters" role="group" aria-label="Filter" tabindex="-1"></div>
+  </div>
+
+  <div class="settings">
+    <div class="shelf" aria-hidden="true">
+      <svg viewBox="0 0 560 200">
+        <!-- timer -->
+        <path fill="#241a1b" d="M20 40C20 33 25 29 32 29H150C157 29 162 33 162 40V178C162 185 157 188 150 188H32C25 188 20 185 20 178Z"/>
+        <path fill="#c3c4c6" d="M60 29C60 14 70 8 91 8S122 14 122 29H112C111 20 105 17 91 17S71 20 70 29Z"/>
+        <circle cx="91" cy="104" r="62" fill="#f8f7f5"/>
+        <path d="M91 48V58M147 104H137M91 160V150M35 104H45M119 55.5 114 64M139.5 76 131 81M139.5 132 131 127M119 152.5 114 144M63 152.5 68 144M42.5 132 51 127M42.5 76 51 81M63 55.5 68 64"/>
+        <path fill="#d8453c" id="hand" d="M88 104 90 54 92 54 94 104 93 118H89Z"/>
+        <circle cx="91" cy="104" r="6.5" fill="#2a0a08"/>
+        <path fill="#c3c4c6" d="M34 176H46V183H34ZM136 176H148V183H136Z"/>
+        <!-- brown bottle -->
+        <path fill="#241a1b" d="M222 12C222 9 226 8 243 8S264 9 264 12V32H222Z"/>
+        <path fill="#5a2a12" d="M225 32H261V50C262 62 288 68 290 88 291 120 291 150 289 180 288 187 283 188 277 188H209C203 188 198 187 197 180 195 150 195 120 196 88 198 68 224 62 225 50Z"/>
+        <path stroke="none" fill="#7d4320" d="M206 96C207 82 214 77 222 73 215 100 214 140 217 178H210C205 178 205 174 205 170 203 146 204 118 206 96Z"/>
+        <path fill="#f8f7f5" d="M196 104C228 109 260 109 290.5 104V158C260 163 228 163 195.5 158Z"/>
+        <path stroke-width="2" d="M228 11V29M236 11V30M250 11V30M258 11V29"/>
+        <text x="243" y="142">developer</text>
+        <!-- measuring glass -->
+        <path fill="#d9c4c0" fill-opacity=".35" d="M330 26C326 22 322 20 316 19 334 14 380 14 398 20 396 22 394 24 394 28L390 176C390 184 386 188 378 188H346C338 188 334 184 334 176Z"/>
+        <path fill="#e8b9a8" fill-opacity=".8" d="M332 92C350 97 374 97 392.5 92L390 174C390 181 386 184 378 184H346C338 184 335 181 335 174Z"/>
+        <path stroke-width="2" d="M334 60H350M334.5 76H344M335 92H350M335 108H344M335.5 124H350M336 140H344M336 156H350"/>
+        <path stroke="#fff" stroke-width="4" d="M382 40 380 80M379 104 378 168"/>
+        <!-- squat bottle -->
+        <path fill="#241a1b" d="M452 72C452 68 458 67 479 67S506 68 506 72V92H452Z"/>
+        <path fill="#c3c4c6" d="M456 92H502V100C530 104 540 112 540 128V176C540 185 536 188 528 188H430C422 188 418 185 418 176V128C418 112 428 104 456 100Z"/>
+        <path fill="#d8453c" d="M418 134C456 139 502 139 540 134V170C502 175 456 175 418 170Z"/>
+        <path stroke="#fff" stroke-width="4" d="M430 124C432 116 438 112 446 110"/>
+        <text x="479" y="164" fill="#f8f7f5">fixer</text>
+        <!-- shelf -->
+        <path fill="#4a1512" d="M2 188C180 186 380 187 558 189V199C380 198 180 198 2 199Z"/>
+      </svg>
+    </div>
+    <div id="amount-line">
+      <label for="amount" id="amount-name">Amount</label>
+      <output id="amount-text" for="amount"></output>
+      <input id="amount" type="range">
+    </div>
+    <div class="status">
+      <p id="timing">Loading…</p>
+      <button id="replay" type="button" hidden>Play row by row</button>
+    </div>
+    <p id="announce" class="unseen" role="status"></p>
+  </div>
+
+  <section id="note" aria-label="One pixel">
+    <svg class="tape" viewBox="0 0 96 30" aria-hidden="true"><path d="M3 5 7 2 91 1 94 6 92 10 95 15 92 20 94 25 90 28 6 29 2 24 5 19 1 14 4 10Z"/><path class="fold" d="M22 3C20 12 24 19 21 28M70 2C73 11 68 20 71 28"/></svg>
+    <div class="place">
+      <h2>Pixel</h2>
+      <label>x <input id="px" name="column" type="number" min="0" value="0" inputmode="numeric" autocomplete="off" aria-label="x, column"></label>
+      <label>y <input id="py" name="row" type="number" min="0" value="0" inputmode="numeric" autocomplete="off" aria-label="y, row"></label>
+      <fieldset id="channel">
+        <legend class="unseen">Colour</legend>
+        <label class="red"><input type="radio" name="channel" value="0" checked><span>R<i class="unseen">ed</i></span></label>
+        <label class="green"><input type="radio" name="channel" value="1"><span>G<i class="unseen">reen</i></span></label>
+        <label class="blue"><input type="radio" name="channel" value="2"><span>B<i class="unseen">lue</i></span></label>
+      </fieldset>
+      <p id="grey-note" hidden></p>
+    </div>
+    <div class="numbers">
+      <div id="steps"></div>
+      <svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true"><path d="M1 6h21M17.5 1.5 22 6l-4.5 4.5"/></svg>
+      <span class="unseen">Result</span>
+      <output id="result"></output>
+    </div>
+    <div id="code">
+      <pre tabindex="-1"></pre>
+      <a></a>
+    </div>
+  </section>
+
+  <div class="below">
+    <h2>Which files run</h2>
+    <ol>
+      <li><span id="route-in">photo.jpg</span></li>
+      <li><svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true"><path d="M1 6h21M17.5 1.5 22 6l-4.5 4.5"/></svg><a id="route-reader"></a></li>
+      <li><svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true"><path d="M1 6h21M17.5 1.5 22 6l-4.5 4.5"/></svg><a href="https://github.com/Anirudh2007/Image_processor/blob/main/src/filters.c">filters.c</a></li>
+      <li><svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true"><path d="M1 6h21M17.5 1.5 22 6l-4.5 4.5"/></svg><a id="route-writer"></a></li>
+      <li><svg width="24" height="12" viewBox="0 0 24 12" aria-hidden="true"><path d="M1 6h21M17.5 1.5 22 6l-4.5 4.5"/></svg><span id="route-out">photo-edges.jpg</span></li>
+    </ol>
+    <h2>What it cannot do</h2>
+    <ul>
+      <li>Read HEIC, WebP, GIF or CMYK JPEG</li>
+      <li>Open more than 64 million pixels</li>
+      <li>Keep transparency in JPEG or BMP</li>
+      <li>Keep the colour profile, date or location</li>
+    </ul>
+  </div>
+
+  <footer>
+    <a href="https://github.com/Anirudh2007/Image_processor">Code on GitHub</a>
+    <a href="https://anirudhjain.dev/">Anirudh Jain</a>
+    <a href="https://pixnio.com/fauna-animals/raccoons/raccoon-procyon-lotor">Raccoon by Judy Weggelaar, CC0</a>
+    <a href="THIRD-PARTY.txt">Third-party notices</a>
+  </footer>
+</main>
+
+<script src="code.js"></script>
+<script src="explain.js"></script>
+<script src="save.js"></script>
+<script src="darkroom.js"></script>
+<script src="page.js"></script>
+</body>
+</html>
