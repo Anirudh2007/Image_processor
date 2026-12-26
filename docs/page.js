@@ -423,6 +423,14 @@ function moveLoupe() {
   });
 }
 
+// Takes the magnifier off the print, so the whole picture can be seen.
+function toggleMagnifier() {
+  const hide = !$('stage').classList.contains('no-loupe');
+  $('stage').classList.toggle('no-loupe', hide);
+  $('magnifier').textContent = hide ? 'Show magnifier' : 'Hide magnifier';
+  if (!hide) moveLoupe();             // the handle may need to turn the other way
+}
+
 // ---- Controls ----
 
 // A press picks a pixel. A drag moves the divider, or the loupe if it starts there.
@@ -500,6 +508,7 @@ function listen() {
   });
   $('amount').addEventListener('change', () => { if (picture) run({ announce: true }); });
   $('replay').addEventListener('click', replay);
+  $('magnifier').addEventListener('click', toggleMagnifier);
   for (const id of ['px', 'py']) {
     $(id).addEventListener('input', moveLoupe);
     $(id).addEventListener('change', () => { $(id).value = inRange($(id)); });

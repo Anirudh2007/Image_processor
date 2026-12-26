@@ -158,6 +158,7 @@ body.dropping #print { outline: 5px dashed var(--paper); outline-offset: 6px; }
 /* The element is the round glass. Its middle is the pixel it shows. */
 #loupe-mark { --size: calc(var(--cell) * 3.75); position: absolute; z-index: 3; width: var(--size); height: var(--size); margin: calc(var(--size) / -2); border-radius: 50%; cursor: grab; touch-action: none; }
 #loupe-mark.held { cursor: grabbing; }
+.no-loupe #loupe-mark { display: none; }
 #loupe-mark > svg { position: absolute; pointer-events: none; }
 .rim { inset: -11%; width: 122%; height: 122%; }
 .rim .steel { stroke: var(--steel); stroke-width: 11; }

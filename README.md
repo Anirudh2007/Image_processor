@@ -6,7 +6,7 @@ A command line tool in C that filters BMP, PNG and JPEG pictures. The same C cod
 
 ![The demo page, drawn as a darkroom: a photo of a raccoon in a tray, half of it as white outlines, under a magnifying glass that shows pixel numbers. A strip of film holds the filters.](docs/screenshot.png)
 
-On the page you can open a picture, choose a filter from a strip of film, compare before and after, and save the result. Drag the magnifying glass to see the numbers of any pixel, the sum, and the lines of C that did it. The picture is not uploaded: a test counts zero network requests while a picture is opened, filtered and saved.
+On the page you can open a picture, choose a filter from a strip of film, compare before and after, and save the result. Drag the magnifying glass to see the numbers of any pixel, the sum, and the lines of C that did it. A button hides the glass. The picture is not uploaded: a test counts zero network requests while a picture is opened, filtered and saved.
 
 ## Filters
 

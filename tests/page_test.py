@@ -193,6 +193,12 @@ def test_main(browser, url, folder):
     page.mouse.up()
     report((page.input_value("#px"), page.input_value("#py")) == ("60", "40")
            and page.input_value("#split") == split, "a drag of the loupe moves the loupe only")
+    page.click("#magnifier")
+    report(not page.is_visible("#loupe-mark") and page.inner_text("#magnifier") == "Show magnifier",
+           "the magnifier can be hidden")
+    page.click("#magnifier")
+    report(page.is_visible("#loupe-mark") and page.input_value("#px") == "60",
+           "it comes back on the same pixel")
     choose(page, "Original")
     name, got = download(page, ".bmp")
     report(name == "sample-copy.bmp" and got == SAMPLE.read_bytes(),
