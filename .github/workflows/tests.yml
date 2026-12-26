@@ -1,0 +1,24 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y libpng-dev libjpeg-dev
+      - run: pip install numpy scipy pillow playwright && playwright install --with-deps chromium
+      - run: make test
+      - run: make test-memory
+      - run: make fuzz
+      - run: make
+      - run: python3 tools/make_code_lines.py --check
+      - run: python3 tests/cli_test.py
+      - run: python3 tests/compare_references.py
+      - run: node tests/compare_wasm.js
+      - run: python3 tests/page_test.py
